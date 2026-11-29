@@ -23,6 +23,95 @@ const SERVICES = {
     },
 }
 
+// Horário de funcionamento da clínica (08:00 às 19:00)
+const OPEN_MINUTES = 8 * 60   // 08:00 = 480
+const CLOSE_MINUTES = 19 * 60 // 19:00 = 1140
+const SLOT_STEP_MINUTES = 30  // Intervalos de 30 em 30 minutos
+
+function timeToMinutes(timeStr) {
+    if (!timeStr || typeof timeStr !== "string" || !/^\d{2}:\d{2}$/.test(timeStr)) {
+        return null
+    }
+    const [hours, minutes] = timeStr.split(":").map(Number)
+    if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+        return null
+    }
+    return hours * 60 + minutes
+}
+
+function minutesToTime(totalMinutes) {
+    const hours = String(Math.floor(totalMinutes / 60)).padStart(2, "0")
+    const minutes = String(totalMinutes % 60).padStart(2, "0")
+    return `${hours}:${minutes}`
+}
+
+function intervalsOverlap(startA, endA, startB, endB) {
+    return startA < endB && startB < endA
+}
+
+function isValidDateString(dateStr) {
+    return typeof dateStr === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+}
+
+// GET /api/appointments/available?date=YYYY-MM-DD&serviceName=...
+// Rota pública/autenticada que retorna os horários livres de um dia para o serviço escolhido
+router.get("/available", async (req, res) => {
+    try {
+        const { date, serviceName } = req.query
+
+        if (!isValidDateString(date)) {
+            return res.status(400).json({ error: "Informe uma data válida no formato YYYY-MM-DD" })
+        }
+
+        const serviceInfo = SERVICES[serviceName]
+        if (!serviceInfo) {
+            return res.status(400).json({
+                error: "Serviço inválido. Escolha entre: Consultas & Exames, Estética, Banho & Tosa ou Cirurgias & Especialidades",
+            })
+        }
+
+        // Busca agendamentos ativos naquele dia para o mesmo serviço
+        const busyAppointments = await Appointment.find({
+            date,
+            serviceName,
+            status: "Agendado",
+        })
+
+        const availableSlots = []
+        const duration = serviceInfo.durationMinutes
+
+        for (
+            let start = OPEN_MINUTES;
+            start + duration <= CLOSE_MINUTES;
+            start += SLOT_STEP_MINUTES
+        ) {
+            const end = start + duration
+
+            const hasConflict = busyAppointments.some((appt) => {
+                const apptStart = timeToMinutes(appt.time)
+                if (apptStart === null) return false
+                const apptEnd = apptStart + (appt.durationMinutes || duration)
+                return intervalsOverlap(start, end, apptStart, apptEnd)
+            })
+
+            if (!hasConflict) {
+                availableSlots.push(minutesToTime(start))
+            }
+        }
+
+        return res.status(200).json({
+            date,
+            serviceName,
+            durationMinutes: duration,
+            price: serviceInfo.price,
+            availableSlots,
+        })
+    } catch (error) {
+        return res.status(500).json({ error: "Erro ao consultar horários disponíveis" })
+    }
+})
+
+// A partir daqui todas as rotas exigem login
 router.use(authMiddleware)
 
 // POST /api/appointments - Criar um novo agendamento
@@ -41,8 +130,20 @@ router.post("/", async (req, res) => {
             })
         }
 
-        if (!date || !time) {
-            return res.status(400).json({ error: "Data e horário são obrigatórios" })
+        if (!isValidDateString(date) || !time) {
+            return res.status(400).json({ error: "Data (YYYY-MM-DD) e horário (HH:MM) são obrigatórios" })
+        }
+
+        const startMinutes = timeToMinutes(time)
+        if (startMinutes === null) {
+            return res.status(400).json({ error: "Formato de horário inválido. Use HH:MM (ex: 14:00)" })
+        }
+
+        const endMinutes = startMinutes + serviceInfo.durationMinutes
+        if (startMinutes < OPEN_MINUTES || endMinutes > CLOSE_MINUTES) {
+            return res.status(400).json({
+                error: "Horário fora do expediente da clínica (08:00 às 19:00, considerando a duração do serviço)",
+            })
         }
 
         // Confirma que o pet pertence ao usuário logado
@@ -51,15 +152,28 @@ router.post("/", async (req, res) => {
             return res.status(404).json({ error: "Pet não encontrado para este usuário" })
         }
 
-        // Verifica se já existe agendamento ativo no mesmo dia e horário para o mesmo serviço
-        const existingSlot = await Appointment.findOne({
-            serviceName,
+        // Busca agendamentos ativos no mesmo dia (do mesmo serviço ou do mesmo pet)
+        const activeDayAppointments = await Appointment.find({
             date,
-            time,
             status: "Agendado",
+            $or: [{ serviceName }, { pet: petId }],
         })
-        if (existingSlot) {
-            return res.status(400).json({ error: "Este horário já está ocupado para o serviço escolhido" })
+
+        for (const appt of activeDayAppointments) {
+            const apptStart = timeToMinutes(appt.time)
+            if (apptStart === null) continue
+            const apptEnd = apptStart + appt.durationMinutes
+
+            if (intervalsOverlap(startMinutes, endMinutes, apptStart, apptEnd)) {
+                if (appt.pet.toString() === petId.toString()) {
+                    return res.status(400).json({
+                        error: "Este pet já possui outro atendimento agendado neste intervalo de horário",
+                    })
+                }
+                return res.status(400).json({
+                    error: "Este horário conflita com outro atendimento já agendado para o serviço escolhido",
+                })
+            }
         }
 
         const appointment = await Appointment.create({
