@@ -144,7 +144,7 @@ router.patch("/:id", async (req, res) => {
         const updatedPet = await Pet.findOneAndUpdate(
             { _id: id, owner: req.userId },
             dataToUpdate,
-            { new: true }
+            { returnDocument: "after" }
         )
 
         if (!updatedPet) {
