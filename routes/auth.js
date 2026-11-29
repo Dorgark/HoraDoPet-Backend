@@ -3,144 +3,161 @@ import bcrypt from "bcryptjs"
 import validator from "validator"
 import jwt from "jsonwebtoken"
 import User from "../schemas/User.js"
+import Pet from "../schemas/Pet.js"
+import Appointment from "../schemas/Appointment.js"
 import authMiddleware from "../middlewares/authMiddleware.js"
 
 const router = express.Router()
 
-router.post("/register", async (req,res)=> {
+router.post("/register", async (req, res) => {
     try {
         const { name, email, password, number } = req.body
 
-        const isEmail = validator.isEmail(email)
-        if(!isEmail) {
-            return res.status(400).json({error: "Formato de email inválido"})
+        if (!email || typeof email !== "string" || !validator.isEmail(email.trim())) {
+            return res.status(400).json({ error: "Formato de email inválido" })
         }
 
-        const thereIsUser = await User.findOne({email: email})
-        if(thereIsUser) {
-            return res.status(400).json({error: "O Email já está em uso"})
-        }
-        
-        const isNumber = validator.isMobilePhone(number, "pt-BR")
-        if(!isNumber){
-            return res.status(400).json({error: "numero de telefone não é valido"})
-        }
-        
-        const isNameEmpty = validator.isEmpty(name)
-        if(isNameEmpty){
-            return res.status(400).json({error: "Nome não pode ser vazio"})
+        const normalizedEmail = email.trim().toLowerCase()
+        const thereIsUser = await User.findOne({ email: normalizedEmail })
+        if (thereIsUser) {
+            return res.status(400).json({ error: "O Email já está em uso" })
         }
 
-        const isPassword = validator.isLength(password, {min: 6})
-        if(!isPassword){
-            return res.status(400).json({error: "Senha tem que ter 6 ou mais caracteres"})
+        if (!number || typeof number !== "string" || !validator.isMobilePhone(number.trim(), "pt-BR")) {
+            return res.status(400).json({ error: "numero de telefone não é valido" })
+        }
+
+        if (!name || typeof name !== "string" || validator.isEmpty(name.trim())) {
+            return res.status(400).json({ error: "Nome não pode ser vazio" })
+        }
+
+        if (!password || typeof password !== "string" || !validator.isLength(password, { min: 6 })) {
+            return res.status(400).json({ error: "Senha tem que ter 6 ou mais caracteres" })
         }
 
         const hashPassword = await bcrypt.hash(password, 10)
 
-        await User.create({name, email, password: hashPassword, number})
+        await User.create({
+            name: name.trim(),
+            email: normalizedEmail,
+            password: hashPassword,
+            number: number.trim(),
+        })
 
-        res.status(201).json({resposta: "Usuario registrado com sucesso"})
-    }
-    catch(error){
-        res.status(500).send(error)
+        res.status(201).json({ resposta: "Usuario registrado com sucesso" })
+    } catch (error) {
+        res.status(500).json({ error: "Erro interno ao registrar usuário" })
     }
 })
 
-router.post("/login", async (req, res)=>{
+router.post("/login", async (req, res) => {
     try {
-        const {email, password} = req.body
-        const isEmailValid = validator.isEmail(email)
-        const isPasswordEmpty = validator.isEmpty(password)
-        if (!isEmailValid || isPasswordEmpty){
-            return res.status(400).json({error: "email ou senha inválidos"})
+        const { email, password } = req.body
+
+        if (
+            !email ||
+            typeof email !== "string" ||
+            !password ||
+            typeof password !== "string" ||
+            !validator.isEmail(email.trim()) ||
+            validator.isEmpty(password)
+        ) {
+            return res.status(400).json({ error: "email ou senha inválidos" })
         }
-        
-        const dataDb = await User.findOne({email: email})
+
+        const dataDb = await User.findOne({ email: email.trim().toLowerCase() })
         if (!dataDb) {
-            return res.status(401).json({error: "email ou senha inválidos"})
+            return res.status(401).json({ error: "email ou senha inválidos" })
         }
-        
-        const passwordDb = dataDb.password
-        
-        const isPasswordValid = await bcrypt.compare(password, passwordDb)
-        if (!isPasswordValid) {
-            return res.status(401).json({error: "email ou senha inválidos"})
-        }
-        const id = {id: dataDb._id}
-        const token = jwt.sign(id, process.env.JWT_SECRET, { expiresIn: process.env.JWT_EXPIRES_IN || process.env.JWT_REFRESH || '7d' })
-        console.log(req.userId)
-        res.status(200).json({token})
-    }
-    catch(error) {
-        res.status(500).json({error: "erro no servidor"})
-    }
 
+        const isPasswordValid = await bcrypt.compare(password, dataDb.password)
+        if (!isPasswordValid) {
+            return res.status(401).json({ error: "email ou senha inválidos" })
+        }
+
+        const token = jwt.sign(
+            { id: dataDb._id },
+            process.env.JWT_SECRET,
+            { expiresIn: process.env.JWT_EXPIRES_IN || process.env.JWT_REFRESH || "7d" }
+        )
+
+        res.status(200).json({
+            token,
+            user: {
+                _id: dataDb._id,
+                name: dataDb.name,
+                email: dataDb.email,
+                number: dataDb.number,
+                role: dataDb.role || "user",
+            },
+        })
+    } catch (error) {
+        res.status(500).json({ error: "erro no servidor" })
+    }
 })
 
-router.patch("/edit",authMiddleware, async (req,res)=>{
+router.patch("/edit", authMiddleware, async (req, res) => {
     try {
-        const {name, email, password, number} = req.body
+        const { name, email, password, number } = req.body
         const dataToUpdate = {}
 
-        if (name) {
-            const isNameEmpty = validator.isEmpty(name)
-            if(isNameEmpty) {
-               return res.status(401).json({error: "Nome não pode ser vazio"})
+        if (name !== undefined) {
+            if (typeof name !== "string" || validator.isEmpty(name.trim())) {
+                return res.status(400).json({ error: "Nome não pode ser vazio" })
             }
-            dataToUpdate.name = name
+            dataToUpdate.name = name.trim()
         }
 
-        if (email){
-            const isEmail = validator.isEmail(email)
-            if(!isEmail) {
-                return res.status(400).json({error: "Formato de email inválido"})
+        if (email !== undefined) {
+            if (typeof email !== "string" || !validator.isEmail(email.trim())) {
+                return res.status(400).json({ error: "Formato de email inválido" })
             }
-            const thereIsUser = await User.findOne({email: email})
-            if(thereIsUser) {
-                return res.status(400).json({error: "O Email já está em uso"})
+            const normalizedEmail = email.trim().toLowerCase()
+            const thereIsUser = await User.findOne({
+                email: normalizedEmail,
+                _id: { $ne: req.userId },
+            })
+            if (thereIsUser) {
+                return res.status(400).json({ error: "O Email já está em uso" })
             }
-
-            dataToUpdate.email = email
+            dataToUpdate.email = normalizedEmail
         }
 
-        if(number){
-            const isNumber = validator.isMobilePhone(number, "pt-BR")
-            if(!isNumber){
-                return res.status(400).json({error: "numero de telefone não é valido"})
+        if (number !== undefined) {
+            if (typeof number !== "string" || !validator.isMobilePhone(number.trim(), "pt-BR")) {
+                return res.status(400).json({ error: "numero de telefone não é valido" })
             }
-
-            dataToUpdate.number = number
+            dataToUpdate.number = number.trim()
         }
 
-        if(password){
-            const isPassword = validator.isLength(password, {min: 6})
-            if(!isPassword){
-                return res.status(400).json({error: "Senha tem que ter 6 ou mais caracteres"})
+        if (password !== undefined) {
+            if (typeof password !== "string" || !validator.isLength(password, { min: 6 })) {
+                return res.status(400).json({ error: "Senha tem que ter 6 ou mais caracteres" })
             }
-
-            const newPassword = await bcrypt.hash(password, 10)
-
-            dataToUpdate.password = newPassword
+            dataToUpdate.password = await bcrypt.hash(password, 10)
         }
-        const updatedUser = await User.findByIdAndUpdate(req.userId, dataToUpdate, {new: true})
+
+        const updatedUser = await User.findByIdAndUpdate(
+            req.userId,
+            dataToUpdate,
+            { returnDocument: "after" }
+        ).select("-password")
+
         return res.status(200).json(updatedUser)
+    } catch (error) {
+        return res.status(500).json({ error: "Erro ao atualizar usuário" })
     }
-    catch(error){
-        return res.status(500).json({error: error})
-    }
-
 })
 
-router.delete("/delete",authMiddleware, async (req,res)=>{
+router.delete("/delete", authMiddleware, async (req, res) => {
     try {
-        const deleted = await User.findByIdAndDelete(req.userId)
+        await Pet.deleteMany({ owner: req.userId })
+        await Appointment.deleteMany({ user: req.userId })
+        const deleted = await User.findByIdAndDelete(req.userId).select("-password")
         return res.status(200).json(deleted)
+    } catch (error) {
+        return res.status(500).json({ error: "Erro ao deletar conta" })
     }
-    catch(error){
-        return res.status(500).json({error: error})
-    }
-
 })
 
 router.get("/me", authMiddleware, async (req, res) => {
@@ -154,6 +171,5 @@ router.get("/me", authMiddleware, async (req, res) => {
         return res.status(500).json({ error: "Erro ao buscar dados do usuário" })
     }
 })
-
 
 export default router
